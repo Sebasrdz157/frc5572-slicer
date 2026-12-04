@@ -297,6 +297,46 @@ body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-
 .modal-footer { display: flex; gap: 8px; align-items: center; border-top: 1px solid var(--border); padding-top: 12px; }
 .spacer { flex: 1; }
 
+/* ---- Remote printing (remote.js) ---- */
+#remote-overlay { position: fixed; inset: 0; background: rgba(0,0,0,.45); z-index: 300; }
+#remote-modal {
+  position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%);
+  width: 760px; max-width: calc(100vw - 32px); max-height: calc(100vh - 64px);
+  z-index: 301; background: var(--surface); border: 1px solid var(--border);
+  border-radius: var(--radius); box-shadow: var(--shadow); padding: 20px; display: flex; flex-direction: column; gap: 12px;
+}
+#remote-modal .header-actions { display: flex; gap: 8px; align-items: center; }
+.remote-conn { display: flex; flex-direction: column; gap: 8px; padding: 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg); }
+.remote-field { display: grid; grid-template-columns: 130px 1fr; gap: 8px; align-items: center; }
+.remote-field .admin-input { width: 100%; }
+.remote-conn-actions { display: flex; gap: 8px; align-items: center; }
+.remote-conn-msg { font-size: 12px; color: var(--warn-text); }
+.remote-send-bar { display: flex; gap: 12px; align-items: center; justify-content: space-between; font-size: 13px; color: var(--muted); }
+.remote-send-bar:empty { display: none; }
+.remote-send-bar strong { color: var(--text); }
+.remote-sending { flex: 1; display: flex; flex-direction: column; gap: 6px; color: var(--text); }
+.remote-list { overflow-y: auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); gap: 10px; padding-right: 4px; }
+.remote-empty { color: var(--muted); font-size: 13px; padding: 12px 0; }
+.remote-list > .notice { grid-column: 1 / -1; margin: 0; }
+.remote-card { border: 1px solid var(--border); border-left: 3px solid var(--muted); border-radius: var(--radius); background: var(--bg); padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }
+.remote-card.state-printing { border-left-color: var(--success); }
+.remote-card.state-paused { border-left-color: var(--warn-text); }
+.remote-card.state-error, .remote-card.state-offline { border-left-color: var(--danger); }
+.remote-card-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.remote-name { font-weight: 600; font-size: 14px; }
+.remote-badge { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+.state-printing .remote-badge { color: var(--success); }
+.state-paused .remote-badge { color: var(--warn-text); }
+.state-error .remote-badge, .state-offline .remote-badge { color: var(--danger); }
+.remote-job { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; font-variant-numeric: tabular-nums; }
+.remote-file { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+.remote-temps, .remote-msg, .remote-hint { font-size: 12px; color: var(--muted); }
+.remote-msg { color: var(--danger); }
+.remote-cam { background: var(--canvas); border-radius: var(--radius); overflow: hidden; aspect-ratio: 16 / 9; display: flex; align-items: center; justify-content: center; }
+.remote-cam img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.remote-cam img:not([src]) { visibility: hidden; }
+.remote-actions { display: flex; gap: 6px; align-items: center; margin-top: 2px; }
+
 @media (max-width: 900px) {
   body { overflow: auto; }
   .workspace { flex-direction: column; }

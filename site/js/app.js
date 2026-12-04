@@ -6,6 +6,7 @@ import { toKiri, rangeFieldsToKiri } from './kiri-map.js';
 import { postProcess } from './postprocess.js';
 import { parseGcode, quickMaxZ, formatDuration, FEATURES, FEATURE_KEYS } from './gcode.js';
 import { renderSettings, renderTabs, escapeHtml } from './settings-ui.js';
+import { initRemote } from './remote.js';
 
 const $ = id => document.getElementById(id);
 const STATE_KEY = 'frc5572-slicer-state-v2';
@@ -480,6 +481,7 @@ function invalidate() {
     lastSlice = null;
     state.markers = [];
     $('btn-export').disabled = true;
+    $('btn-send').disabled = true;
     $('tab-preview').disabled = true;
     if (view === 'preview') setView('prepare');
   }
@@ -515,7 +517,7 @@ async function runSlice() {
     t = performance.now();
     setProgress(1, 'Building preview');
     await new Promise(r => setTimeout(r, 0));
-    lastSlice = { raw: res.gcode, P, F, S, parts: viewer.parts.map(p => p.name), triangles: stl.triangles };
+    lastSlice = { raw: res.gcode, P, F, S, parts: viewer.parts.map(p => p.name), triangles: stl.triangles, printerModel: systemPrinterOf(state.printerId) };
     state.markers = [];
     finalizeSlice();
     lap(timings, 'post-process + parse');
@@ -525,6 +527,7 @@ async function runSlice() {
     const ob = offBed(lastSlice.info, P);
     if (ob) throw new Error(`Some ${ob.what} would print ${ob.by.toFixed(1)} mm past the edge of the bed. Move the part toward the center or make the brim narrower.`);
     $('btn-export').disabled = false;
+    $('btn-send').disabled = false;
     $('tab-preview').disabled = false;
     setView('preview');
     lap(timings, 'build preview');
@@ -601,36 +604,55 @@ function updateExportLabel() {
   $('btn-export').title = isBambu() ? 'Bambu printers print .gcode.3mf files. Shift+click for plain .gcode.' : '';
 }
 
-$('btn-export').addEventListener('click', async e => {
-  if (!lastSlice) return;
+/**
+ * The file a printer runs for the current slice: plain .gcode, or a
+ * .gcode.3mf for Bambu printers (plain .gcode with { plain: true }).
+ * Used by Export and by Send to printer.
+ */
+async function buildPrintFile({ plain = false } = {}) {
   const { P, F, S, info, parts } = lastSlice;
   const base = parts.length === 1 ? parts[0] : `${parts[0]}+${parts.length - 1}`;
-  const stem = `${base}_${(SYSTEM_PRINTERS[systemPrinterOf(state.printerId)]?.short || 'printer').replace(/\W+/g, '')}_${F.filament_type}_${formatDuration(info.seconds).replace(/\s/g, '')}`.replace(/[^\w.+-]/g, '_');
-  if (!isBambu()) {
-    download(new Blob([headerFor(lastSlice) + '\n' + lastSlice.gcode], { type: 'text/plain' }), `${stem}.gcode`);
-    return;
+  const stem = `${base}_${(SYSTEM_PRINTERS[lastSlice.printerModel]?.short || 'printer').replace(/\W+/g, '')}_${F.filament_type}_${formatDuration(info.seconds).replace(/\s/g, '')}`.replace(/[^\w.+-]/g, '_');
+  if (lastSlice.printerModel !== 'a1') {
+    return { blob: new Blob([headerFor(lastSlice) + '\n' + lastSlice.gcode], { type: 'text/plain' }), name: `${stem}.gcode` };
   }
   // Bambu: header block first (firmware reads it), our summary after it
   const { bambuGcode, buildGcode3mf } = await import('./bambu3mf.js');
   const gcode = bambuGcode(headerFor(lastSlice) + '\n' + lastSlice.gcode, info, F);
-  if (e.shiftKey) { download(new Blob([gcode], { type: 'text/plain' }), `${stem}.gcode`); return; }
+  if (plain) return { blob: new Blob([gcode], { type: 'text/plain' }), name: `${stem}.gcode` };
+  const wasPreview = view === 'preview';
+  const thumb = await viewer.snapshot(512);
+  const thumbSmall = await viewer.snapshot(128);
+  if (wasPreview) viewer.setLayerRange(range.lo, range.hi);
+  return { blob: await buildGcode3mf({ gcode, info, P, F, S, parts, thumb, thumbSmall }), name: `${stem}.gcode.3mf` };
+}
+
+$('btn-export').addEventListener('click', async e => {
+  if (!lastSlice) return;
   const btn = $('btn-export');
-  btn.disabled = true; btn.textContent = 'Packaging…';
+  const packaging = isBambu() && !e.shiftKey;
+  if (packaging) { btn.disabled = true; btn.textContent = 'Packaging…'; }
   try {
-    const wasPreview = view === 'preview';
-    const thumb = await viewer.snapshot(512);
-    const thumbSmall = await viewer.snapshot(128);
-    if (wasPreview) viewer.setLayerRange(range.lo, range.hi);
-    const blob = await buildGcode3mf({ gcode, info, P, F, S, parts, thumb, thumbSmall });
-    download(blob, `${stem}.gcode.3mf`);
+    const { blob, name } = await buildPrintFile({ plain: e.shiftKey });
+    download(blob, name);
   } catch (err) {
     console.error(err);
     toast(`Export failed: ${err.message}`, true);
   } finally {
-    btn.disabled = false;
-    updateExportLabel();
+    if (packaging) { btn.disabled = false; updateExportLabel(); }
   }
 });
+
+// ---------- remote printing (print gateway on the Pi) ----------
+const remote = initRemote({
+  getPrintFile: () => (lastSlice && !slicing ? buildPrintFile() : null),
+  currentModel: () => lastSlice?.printerModel || systemPrinterOf(state.printerId),
+  modelName: () => SYSTEM_PRINTERS[lastSlice?.printerModel]?.name || 'printer',
+  hasSlice: () => !!lastSlice && !slicing,
+  toast,
+});
+$('btn-printers').addEventListener('click', () => remote.showPrinters());
+$('btn-send').addEventListener('click', () => remote.showSend());
 
 // ======================================================================
 // Preview

@@ -1,0 +1,12 @@
+{
+  "port": 8787,
+  "host": "127.0.0.1",
+  "allowedOrigins": ["http://localhost:8080", "http://127.0.0.1:8080"],
+  "tokens": ["mock-team-token-for-local-testing"],
+  "printers": [
+    { "id": "k1c", "name": "Creality K1C (pretend)", "model": "k1c", "type": "mock", "printSeconds": 90 },
+    { "id": "ad5m", "name": "Flashforge AD5M Pro (pretend)", "model": "ad5m", "type": "mock", "printSeconds": 120 },
+    { "id": "mk3s", "name": "Prusa MK3S+ (pretend)", "model": "mk3s", "type": "mock", "printSeconds": 150 },
+    { "id": "a1", "name": "Bambu Lab A1 (pretend)", "model": "a1", "type": "mock", "printSeconds": 60 }
+  ]
+}
