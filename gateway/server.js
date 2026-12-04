@@ -3,7 +3,7 @@
 // The slicer (on GitHub Pages) can't talk to the printers itself: they're on a
 // private network behind the Pi, and some speak protocols browsers can't open
 // (the Bambu A1 uses MQTT + FTPS). So the slicer talks to this server, through
-// a Cloudflare Tunnel, and this server talks to each printer its own way.
+// Tailscale Funnel (or a Cloudflare Tunnel), and this server talks to each printer its own way.
 //
 //   GET  /api/health                      no auth; for checking the tunnel
 //   GET  /api/printers                    every printer with its current status
@@ -38,7 +38,7 @@ export function loadConfig(file) {
   }
   return {
     port: 8787,
-    host: '127.0.0.1',            // cloudflared runs on the same Pi, so nothing else needs to reach this
+    host: '127.0.0.1',            // the tunnel runs on the same Pi, so nothing else needs to reach this
     allowedOrigins: [],
     maxUploadMB: 200,
     ...cfg,

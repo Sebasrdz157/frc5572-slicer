@@ -8,7 +8,7 @@ each printer in that printer's own way.
 5572 Slicer (GitHub Pages)
    │  HTTPS + team token
    ▼
-Cloudflare Tunnel  ──►  Raspberry Pi: gateway (port 8787, localhost only)
+Tailscale Funnel   ──►  Raspberry Pi: gateway (port 8787, localhost only)
                             ├── Prusa MK3S+      USB  → OctoPrint on the Pi
                             ├── Creality K1C     Pi's printer Wi-Fi → Moonraker
                             ├── Flashforge AD5M  Pi's printer Wi-Fi → Flashforge LAN API
@@ -17,7 +17,7 @@ Cloudflare Tunnel  ──►  Raspberry Pi: gateway (port 8787, localhost only)
 ```
 
 Nothing on the school network is opened up. The Pi only makes outbound
-connections (to Cloudflare), and the printers sit on the Pi's own private Wi-Fi.
+connections (to Tailscale), and the printers sit on the Pi's own private Wi-Fi.
 
 | Printer | Gateway type | What the printer needs | Status |
 |---|---|---|---|
@@ -125,32 +125,43 @@ sudo systemctl enable --now print-gateway
 journalctl -u print-gateway -f      # logs
 ```
 
-### 6. Cloudflare Tunnel (the "reverse proxy")
-You need a free Cloudflare account and a domain on Cloudflare (the team's
-domain, such as `frc5572.org`, works).
-```bash
-# install cloudflared: https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/
-cloudflared tunnel login
-cloudflared tunnel create printpi
-cloudflared tunnel route dns printpi printers.frc5572.org
-```
-`~/.cloudflared/config.yml`:
-```yaml
-tunnel: printpi
-credentials-file: /home/pi/.cloudflared/<tunnel-id>.json
-ingress:
-  - hostname: printers.frc5572.org
-    service: http://127.0.0.1:8787
-  - service: http_status:404
-```
-```bash
-sudo cloudflared service install
-curl https://printers.frc5572.org/api/health     # from any computer: {"ok":true,...}
-```
+### 6. Tailscale Funnel (the "reverse proxy")
+Funnel gives the gateway a permanent public HTTPS address such as
+`https://printpi.tail1234.ts.net`, with no domain to buy. The Pi dials out to
+Tailscale, so it works behind LTE or guest Wi-Fi. Students don't install
+anything; the address is public and the team token protects it. Encryption
+runs all the way to the Pi, so Tailscale can't read the traffic.
+
+1. Make a free account at [tailscale.com](https://tailscale.com).
+2. On the Pi:
+   ```bash
+   curl -fsSL https://tailscale.com/install.sh | sh
+   sudo tailscale up          # open the link it prints and approve the Pi
+   ```
+3. In the Tailscale admin console:
+   - **DNS:** turn on **MagicDNS** and **HTTPS Certificates**.
+   - **Machines → printpi → ⋯ → Disable key expiry.** Otherwise the Pi drops off after 180 days.
+4. Publish the gateway (if it asks to enable Funnel, open the link and allow it):
+   ```bash
+   sudo tailscale funnel --bg 8787
+   tailscale funnel status    # shows the public https://….ts.net address
+   ```
+5. From any computer: `https://<that address>/api/health` should show `{"ok":true,...}`.
+
+The setting survives reboots. To take the gateway offline: `sudo tailscale funnel --https=443 off`.
+
+Install Tailscale on mentors' computers too, and they can `ssh pi@printpi`
+from anywhere, even once the Pi is at school.
+
+*Alternative:* a Cloudflare Tunnel also works, but needs a domain on Cloudflare
+(`cloudflared` → public hostname → `http://localhost:8787`).
 
 ### 7. Connect the slicer
-Open the slicer → **Printers** → **Connection**. Enter `https://printers.frc5572.org`
-and the team token. Each person does this once per browser.
+Open the slicer → **Printers** → **Connection**. Enter the Funnel address
+(`https://printpi.….ts.net`) and the team token. Each person does this once
+per browser. If the slicer is ever served from another site (for example
+inside the Parts Tracker), add that site's address to `allowedOrigins` in
+`config.json` and restart the gateway (`sudo systemctl restart print-gateway`).
 
 ## Security notes
 

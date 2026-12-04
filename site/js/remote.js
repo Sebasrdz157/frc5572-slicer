@@ -1,5 +1,5 @@
 // Remote printing: talks to the 5572 print gateway on the Pi (gateway/ in this
-// repo) through its Cloudflare Tunnel address. Shows every printer's status and
+// repo) through its public tunnel address (Tailscale Funnel). Shows every printer's status and
 // camera, sends the current slice, and pauses / resumes / cancels prints.
 //
 // The gateway address and team token are saved in this browser only.
@@ -67,9 +67,9 @@ export function initRemote({ getPrintFile, currentModel, modelName, hasSlice, to
       </span>
     </div>
     <form class="remote-conn hidden" id="remote-conn" autocomplete="off">
-      <p class="settings-intro">The address of the team's print gateway (the Cloudflare Tunnel URL) and the team token. Ask a mentor for these. They're saved in this browser only.</p>
+      <p class="settings-intro">The address of the team's print gateway (an https:// address) and the team token. Ask a mentor for these. They're saved in this browser only.</p>
       <label class="remote-field"><span class="meta-label">Gateway address</span>
-        <input class="admin-input" id="remote-url" type="url" placeholder="https://printers.example.org" required></label>
+        <input class="admin-input" id="remote-url" type="url" placeholder="https://printpi.example.ts.net" required></label>
       <label class="remote-field"><span class="meta-label">Team token</span>
         <input class="admin-input" id="remote-token" type="password" required></label>
       <div class="remote-conn-actions">
