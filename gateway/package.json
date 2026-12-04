@@ -5,14 +5,16 @@
   "description": "Runs on the Raspberry Pi next to the printers. Gives the 5572 Slicer one API for the K1C, AD5M Pro, MK3S+ and A1.",
   "type": "module",
   "main": "server.js",
-  "engines": { "node": ">=20" },
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "start": "node server.js",
     "mock": "node server.js --config config.mock.json",
-    "test": "node --test test/"
+    "test": "node --test"
   },
   "dependencies": {
-    "basic-ftp": "^5.0.5",
+    "basic-ftp": "^6.2.6",
     "mqtt": "^5.10.0"
   }
 }
