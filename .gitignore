@@ -3,3 +3,5 @@ site/engine/
 site/wasm/
 .kiri/
 node_modules/
+# holds printer access codes and team tokens; only config.example.json is committed
+gateway/config.json

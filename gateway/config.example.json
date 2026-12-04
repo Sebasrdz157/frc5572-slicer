@@ -1,0 +1,27 @@
+{
+  "port": 8787,
+  "host": "127.0.0.1",
+  "allowedOrigins": ["https://sebasrdz157.github.io", "http://localhost:8080"],
+  "tokens": ["REPLACE-with-output-of: openssl rand -hex 24"],
+  "maxUploadMB": 200,
+  "printers": [
+    {
+      "id": "k1c", "name": "Creality K1C", "model": "k1c",
+      "type": "moonraker", "url": "http://10.55.72.11:7125",
+      "snapshotUrl": "http://10.55.72.11:4409/webcam/?action=snapshot"
+    },
+    {
+      "id": "ad5m", "name": "Flashforge AD5M Pro", "model": "ad5m",
+      "type": "flashforge", "host": "10.55.72.12", "serial": "SNMOMC9900000", "checkCode": "00000000"
+    },
+    {
+      "id": "mk3s", "name": "Prusa MK3S+", "model": "mk3s",
+      "type": "octoprint", "url": "http://127.0.0.1:5000", "apiKey": "FROM-OCTOPRINT-SETTINGS-API",
+      "snapshotUrl": "http://127.0.0.1:8080/?action=snapshot"
+    },
+    {
+      "id": "a1", "name": "Bambu Lab A1", "model": "a1",
+      "type": "bambu", "host": "10.55.72.14", "serial": "03919A000000000", "accessCode": "00000000"
+    }
+  ]
+}
