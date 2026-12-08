@@ -34,7 +34,7 @@ Flashforge responses.
 ## Shopping list
 
 - Raspberry Pi 4 or 5 (2 GB+), power supply, 32 GB microSD card
-- A **second Wi-Fi adapter** (USB, with a driver built into Linux, about $15) only if the Pi uses Wi-Fi for internet: the Pi's built-in Wi-Fi hosts the printer network and the USB adapter joins the uplink
+- *Optional:* a **second Wi-Fi adapter** (USB, about $15) or a **travel router** (about $25), only if the one-radio printer network in step 2 turns out unreliable
 - **LTE USB modem or hotspot + data-only SIM** (recommended; about $10–20/month). Sending G-code and camera snapshots uses very little data.
 - USB webcam for the MK3S+ (the other three have built-in cameras)
 - USB cable for the MK3S+
@@ -59,13 +59,27 @@ while the uplink is down.
    ```
 
 ### 2. Printer Wi-Fi network (for the K1C, AD5M Pro and A1)
-Create a private access point on the Pi's built-in Wi-Fi (`wlan0`) with NetworkManager:
+The printers get their own private Wi-Fi, hosted by the Pi. They can't reach the
+internet or the school network, and the Pi only lets them ask it for an address.
+
+**One radio (no extra hardware).** The Pi's built-in Wi-Fi keeps joining the
+guest or home Wi-Fi as `wlan0` and also hosts the printer network as `uap0`.
+One radio can only use one channel, so the printer network follows the guest
+Wi-Fi's channel (2.4 GHz only, which the A1 needs anyway). It pauses while the
+guest Wi-Fi is down, and the printers rejoin by themselves when it's back.
 ```bash
-sudo nmcli con add type wifi ifname wlan0 con-name printers autoconnect yes ssid 5572-printers \
-  802-11-wireless.mode ap 802-11-wireless.band bg ipv4.method shared ipv4.addresses 10.55.72.1/24 \
-  wifi-sec.key-mgmt wpa-psk wifi-sec.psk 'CHOOSE-A-LONG-PASSWORD'
-sudo nmcli con up printers
+cd ~/frc5572-slicer/gateway/pi
+sudo ./install-printer-network.sh     # asks a few questions; changes nothing live
+sudo reboot
 ```
+After the reboot, `journalctl -t printer-ap` shows what it did. If starting the
+printer network ever knocks the Pi off the uplink three times in a row, it
+turns itself off so the Pi stays reachable. With an LTE modem or Ethernet for
+internet, pick option 2 in the installer and the radio is all the printers'.
+
+**If one radio turns out flaky:** plug a travel router into the Pi's Ethernet
+port and let it host `5572-printers` instead, or add a USB Wi-Fi adapter.
+
 Join each printer to `5572-printers`, then give each one a fixed address so
 `config.json` stays correct. Find their MAC addresses with `ip neigh` and add
 reservations (for example `10.55.72.11` K1C, `.12` AD5M Pro, `.14` A1) in
@@ -79,7 +93,7 @@ Then `sudo systemctl restart NetworkManager`.
 
 ### 3. Uplink
 - **LTE modem:** most USB modems show up as a wired network interface and just work. Check with `ip a` and `ping -c3 1.1.1.1`.
-- **Guest Wi-Fi with the second adapter (`wlan1`):** `sudo nmcli dev wifi connect "GUEST-SSID" ifname wlan1`. The accept page still needs handling; see above.
+- **Guest Wi-Fi:** `sudo nmcli dev wifi connect "GUEST-SSID" ifname wlan0`, then `sudo nmcli con modify "GUEST-SSID" 802-11-wireless.band bg` (2.4 GHz, for the printer network). The accept page still needs handling; see above.
 
 ### 4. OctoPrint for the MK3S+
 Easiest: install with the official script (`OctoPrint` in a Python venv) or use
@@ -94,13 +108,32 @@ git clone https://github.com/Sebasrdz157/frc5572-slicer.git
 cd frc5572-slicer/gateway
 npm install --omit=dev
 cp config.example.json config.json
-openssl rand -hex 24          # a mentor token for "tokens" in config.json (optional, see step 7)
+openssl rand -hex 24          # run once per person; see "Access tokens" below
 nano config.json              # printer addresses, serials, access codes, API keys
 npm test                      # self-test with pretend printers
 node server.js                # try it; Ctrl+C to stop
 ```
-`config.json` holds the access codes and any mentor tokens, so it's ignored by git and
+`config.json` holds the access codes and everyone's tokens, so it's ignored by git and
 should never be committed.
+
+#### Access tokens
+Until team sign-in (step 7) is set up, each person gets **their own** token.
+Then the log shows who sent or cancelled each print, and you can remove one
+person without changing anyone else's. In `config.json`:
+```json
+"tokens": [
+  { "name": "Sebastian", "token": "<openssl rand -hex 24>" },
+  { "name": "Alex",      "token": "<openssl rand -hex 24>" },
+  { "name": "Lab TV",    "token": "<openssl rand -hex 24>", "access": "view" }
+]
+```
+- `"access": "view"` can watch printers and cameras but can't send, pause or cancel.
+  Leave it out (or use `"print"`) for people who print.
+- Give each token to its owner privately (in person or a direct message), never in a group chat.
+- To remove someone: delete their line, then `sudo systemctl restart print-gateway`.
+- Students type the token in the slicer under **Printers → Account**. It's forgotten
+  when the browser closes unless they tick **Remember on this computer**. Tell
+  them to leave that off on shared school computers.
 
 Run it at boot with systemd. Create `/etc/systemd/system/print-gateway.service`
 (change `pi` to your user):
@@ -156,7 +189,7 @@ from anywhere, even once the Pi is at school.
 *Alternative:* a Cloudflare Tunnel also works, but needs a domain on Cloudflare
 (`cloudflared` → public hostname → `http://localhost:8787`).
 
-### 7. Team sign-in (Auth0)
+### 7. Team sign-in (Auth0), later
 Students sign in with their team Google account, the same `login.frc5572.org`
 used by the Parts Tracker and Inventory Tracker. What each person may do comes
 from their Google group, so nobody shares a password or token.
@@ -185,27 +218,27 @@ Someone with admin access to the team's Auth0 tenant does this once:
    "auth0": { "domain": "login.frc5572.org", "audience": "https://printers.frc5572.org" }
    ```
 
-`tokens` can stay as a mentor fallback (full access, for testing or if Auth0 is
-down) or be removed. The gateway needs at least one of `auth0` or `tokens`.
+`tokens` can stay as a fallback (for testing or if Auth0 is down) or be removed. The gateway needs at least one of `auth0` or `tokens`.
 
 ### 8. Connect the slicer
 Open the slicer → **Printers** → **Sign in**. If the gateway address isn't set
-in `remote-config.js` yet, open **Account → Gateway address and mentor token**
-and enter it. If the slicer is ever served from another site (for example
+in `remote-config.js` yet, open **Account → Gateway address and access token**
+and enter it (and your access token, until sign-in is set up). If the slicer is ever served from another site (for example
 inside the Parts Tracker), add that site's address to `allowedOrigins` in
 `config.json` and to the Auth0 application's URLs, then restart the gateway.
 
 ## Security notes
 
-- Every request except `/api/health` needs a sign-in or a mentor token. The
+- Every request except `/api/health` needs a sign-in or an access token. The
   gateway checks each sign-in's signature against `login.frc5572.org`'s public
   keys, plus its expiry and audience, so a sign-in for another team app doesn't
   work here. Viewing needs `view:printers`; anything that moves a printer needs
   `print:printers`. Removing someone from the Google group removes their access
   once their current sign-in expires (Auth0's access-token lifetime, 24 h by default).
 - The log (`journalctl -u print-gateway`) records who sent, paused or cancelled each print.
-- Mentor tokens in `tokens` have full access. Keep them to mentors and change
-  one in `config.json` (then restart the service) if it leaks.
+- Access tokens are 48 random characters, far too many to guess. Treat each one
+  like a password. If one leaks, delete or replace that line in `config.json`
+  and restart the service. Wrong tokens are logged as `denied …`.
 - Only origins in `allowedOrigins` (the slicer's GitHub Pages address) can call
   the gateway from a browser.
 - The gateway listens on `127.0.0.1` only; it's reachable from outside only
@@ -214,14 +247,38 @@ inside the Parts Tracker), add that site's address to `allowedOrigins` in
   camera and stop the printer. Keep thermal-runaway protection on (it is on
   by default on all four printers).
 
+## Pi security checklist
+Run these on the Pi after setup, and again after any big change:
+
+| Check | Command | Expect |
+|---|---|---|
+| Only key logins over SSH | `sudo sshd -T \| grep -i passwordauthentication` | `passwordauthentication no` |
+| Firewall on | `sudo ufw status` | `Status: active` |
+| Gateway only on localhost | `ss -tlnp \| grep 8787` | `127.0.0.1:8787`, not `0.0.0.0` |
+| Only the gateway is public | `tailscale funnel status` | just `proxy http://127.0.0.1:8787` |
+| Security updates on | `systemctl is-enabled unattended-upgrades` | `enabled` |
+| Secrets not readable by others | `ls -l ~/frc5572-slicer/gateway/config.json` | `-rw-------` (fix: `chmod 600 config.json`) |
+
+**OctoPrint:** once the Pi is at school, don't leave OctoPrint open to the
+school network. Allow it only over Tailscale, so only mentors' computers with
+Tailscale can open it:
+```bash
+sudo ufw delete allow from 192.168.0.0/16 to any port 5000
+sudo ufw delete allow from 10.0.0.0/8 to any port 5000
+sudo ufw allow in on tailscale0 to any port 5000
+```
+Then open it at `http://printpi:5000` from a computer signed in to Tailscale.
+The gateway reaches OctoPrint on `127.0.0.1`, so this doesn't affect printing.
+
 ## Trying it without printers
 
 ```bash
 npm run mock         # four pretend printers on http://127.0.0.1:8787, token in config.mock.json
 node ../scripts/serve.mjs 8080   # the slicer at http://localhost:8080/frc5572-slicer/
 ```
-In the slicer, open **Printers → Account → Gateway address and mentor token**
-and enter `http://127.0.0.1:8787` with the token `mock-team-token-for-local-testing`.
+In the slicer, open **Printers → Account → Gateway address and access token**
+and enter `http://127.0.0.1:8787` with the token `mock-team-token-for-local-testing` (can print) or
+`mock-view-only-token-for-testing` (view only).
 
 ## API
 

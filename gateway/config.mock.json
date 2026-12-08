@@ -2,7 +2,10 @@
   "port": 8787,
   "host": "127.0.0.1",
   "allowedOrigins": ["http://localhost:8080", "http://127.0.0.1:8080"],
-  "tokens": ["mock-team-token-for-local-testing"],
+  "tokens": [
+    { "name": "Mock mentor", "token": "mock-team-token-for-local-testing" },
+    { "name": "Mock viewer", "token": "mock-view-only-token-for-testing", "access": "view" }
+  ],
   "printers": [
     { "id": "k1c", "name": "Creality K1C (pretend)", "model": "k1c", "type": "mock", "printSeconds": 90 },
     { "id": "ad5m", "name": "Flashforge AD5M Pro (pretend)", "model": "ad5m", "type": "mock", "printSeconds": 120 },

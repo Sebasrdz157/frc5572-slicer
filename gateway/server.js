@@ -22,16 +22,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createPrinter } from './printers/index.js';
-import { createAuth, PERMS, who } from './auth.js';
+import { createAuth, normalizeTokens, PERMS, who } from './auth.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
 export function loadConfig(file) {
   const cfg = JSON.parse(fs.readFileSync(file, 'utf8'));
-  const tokens = cfg.tokens ?? [];
-  if (!Array.isArray(tokens) || tokens.some(t => typeof t !== 'string' || t.length < 16)) {
-    throw new Error('config: "tokens" must be a list of tokens of 16+ characters');
-  }
+  const tokens = normalizeTokens(cfg.tokens ?? []);   // throws on bad entries
   if (cfg.auth0 && (!cfg.auth0.domain || !cfg.auth0.audience)) {
     throw new Error('config: "auth0" needs "domain" and "audience"');
   }
@@ -53,7 +50,7 @@ export function loadConfig(file) {
 }
 
 const json = (res, code, body, headers = {}) => {
-  res.writeHead(code, { 'Content-Type': 'application/json', ...headers });
+  res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', ...headers });
   res.end(JSON.stringify(body));
 };
 
@@ -168,7 +165,10 @@ export function createServer(cfg) {
 
       return json(res, 404, { error: 'Not found' });
     } catch (err) {
-      if (err.status === 401 || err.status === 403) return json(res, err.status, { error: err.message });
+      if (err.status === 401 || err.status === 403) {
+        if (req.headers.authorization) console.warn(`denied ${req.method} ${url.pathname}: ${err.message}`);   // wrong token, not just "not signed in"
+        return json(res, err.status, { error: err.message });
+      }
       if (err.status === 413) {
         console.warn(`${req.method} ${url.pathname}: ${err.message}`);
         return json(res, 413, { error: err.message }, { Connection: 'close' });

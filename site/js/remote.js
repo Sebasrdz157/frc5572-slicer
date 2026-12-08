@@ -4,8 +4,9 @@
 //
 // People sign in with their team account (Auth0 at login.frc5572.org, like the
 // Parts Tracker); what they may do comes from their Auth0 permissions
-// (view:printers, print:printers). Mentors can use a static token instead.
-// The gateway address and any token are saved in this browser only.
+// (view:printers, print:printers). Until sign-in is set up, each person uses
+// their own access token from the gateway's config.json.
+// The token is kept only until the browser closes unless "Remember" is ticked.
 
 import { escapeHtml } from './settings-ui.js';
 import { REMOTE } from './remote-config.js';
@@ -20,6 +21,7 @@ const $ = id => document.getElementById(id);
 
 export function initRemote({ getPrintFile, currentModel, modelName, hasSlice, toast }) {
   let conn = load();
+  save();                          // drops a token an older version left in localStorage
   let printers = [];
   let open = false;
   let pollTimer = null, camTimer = null;
@@ -31,11 +33,23 @@ export function initRemote({ getPrintFile, currentModel, modelName, hasSlice, to
   let lastError = '';
   let me = null;                   // { email, name, kind, permissions } from /api/me
 
+  // The access token stays only until the browser closes (sessionStorage), unless
+  // the person ticks "Remember on this computer": school PCs are shared.
   function load() {
-    const d = { url: '', token: '', start: true };
-    try { return { ...d, ...JSON.parse(localStorage.getItem(KEY) || '{}') }; } catch { return d; }
+    const d = { url: '', token: '', start: true, remember: false };
+    try {
+      const c = { ...d, ...JSON.parse(localStorage.getItem(KEY) || '{}') };
+      if (!c.remember) c.token = sessionStorage.getItem(KEY + '-token') || '';
+      return c;
+    } catch { return d; }
   }
-  function save() { try { localStorage.setItem(KEY, JSON.stringify(conn)); } catch { /* storage unavailable */ } }
+  function save() {
+    try {
+      localStorage.setItem(KEY, JSON.stringify(conn.remember ? conn : { ...conn, token: '' }));
+      if (conn.remember || !conn.token) sessionStorage.removeItem(KEY + '-token');
+      else sessionStorage.setItem(KEY + '-token', conn.token);
+    } catch { /* storage unavailable */ }
+  }
   const gatewayUrl = () => (conn.url || REMOTE.gatewayUrl || '').replace(/\/+$/, '');
   const api = p => gatewayUrl() + '/api' + p;
   const canPrint = () => !!me?.permissions?.includes('print:printers');
@@ -95,13 +109,14 @@ export function initRemote({ getPrintFile, currentModel, modelName, hasSlice, to
     if (!r.ok) {
       let msg = `Gateway answered HTTP ${r.status}`;
       try { msg = (await r.json()).error || msg; } catch { /* not JSON */ }
-      throw new Error(msg);
+      throw Object.assign(new Error(msg), { status: r.status });
     }
     return r;
   }
 
+  let meError = '';
   async function loadMe() {
-    try { me = await (await call('GET', '/me')).json(); } catch { me = null; }
+    try { me = await (await call('GET', '/me')).json(); meError = ''; } catch (err) { me = null; meError = err.message; }
   }
 
   // ---------------------------------------------------------------- dialog
@@ -126,13 +141,15 @@ export function initRemote({ getPrintFile, currentModel, modelName, hasSlice, to
     <div class="remote-conn hidden" id="remote-conn">
       <div class="remote-account" id="remote-account"></div>
       <details class="remote-advanced" id="remote-advanced">
-        <summary>Gateway address and mentor token</summary>
+        <summary>Gateway address and access token</summary>
         <form id="remote-conn-form" autocomplete="off">
           <label class="remote-field"><span class="meta-label">Gateway address</span>
             <input class="admin-input" id="remote-url" type="url" placeholder="https://printpi.example.ts.net"></label>
-          <label class="remote-field"><span class="meta-label">Mentor token</span>
-            <input class="admin-input" id="remote-token" type="password" placeholder="Only if you don't sign in"></label>
+          <label class="remote-field"><span class="meta-label">Access token</span>
+            <input class="admin-input" id="remote-token" type="password" placeholder="Your own token from a mentor"></label>
           <div class="remote-conn-actions">
+            <label class="remote-remember" title="Leave off on shared computers: the token is forgotten when the browser closes">
+              <input type="checkbox" id="remote-remember"> Remember on this computer</label>
             <span class="spacer"></span>
             <button type="button" class="btn btn-default" id="remote-forget">Forget</button>
             <button type="submit" class="btn btn-default">Save</button>
@@ -161,8 +178,10 @@ export function initRemote({ getPrintFile, currentModel, modelName, hasSlice, to
         <button class="btn btn-primary" id="remote-signin" ${a0 ? '' : 'disabled'}>${a0 ? 'Sign in' : 'Loading sign-in…'}</button>`;
       whoEl.textContent = '';
     } else {
-      box.innerHTML = `<span>Team sign-in isn't set up yet. Mentors can enter the gateway address and a mentor token below.</span>`;
-      whoEl.textContent = conn.token ? 'Mentor token' : '';
+      box.innerHTML = me
+        ? `<span>Connected as <strong>${escapeHtml(me.name || 'team member')}</strong> (${canPrint() ? 'can print' : 'view only'}).</span>`
+        : `<span>Enter the gateway address and your access token. A mentor gives each person their own.</span>`;
+      whoEl.textContent = me?.name || '';
     }
     if (!signInAvailable || conn.token || !REMOTE.gatewayUrl) $('remote-advanced').open = !ready();
   }
@@ -202,17 +221,19 @@ export function initRemote({ getPrintFile, currentModel, modelName, hasSlice, to
   $('remote-conn-toggle').addEventListener('click', () => {
     $('remote-url').value = conn.url || REMOTE.gatewayUrl || '';
     $('remote-token').value = conn.token;
+    $('remote-remember').checked = conn.remember;
     $('remote-conn').classList.toggle('hidden');
     renderAccount();
   });
 
   async function afterCredentialChange() {
     $('remote-conn-msg').textContent = 'Connecting…';
+    printers = []; lastError = ''; rejected = false;   // don't keep showing what the previous credential could see
+    render();
     await loadMe();
     if (!me) {
-      $('remote-conn-msg').textContent = gatewayUrl()
-        ? "Couldn't connect. Check the gateway address, or sign in again."
-        : 'Enter the gateway address (ask a mentor).';
+      $('remote-conn-msg').textContent = !gatewayUrl() ? 'Enter the gateway address (ask a mentor).'
+        : meError || "Couldn't connect. Check the gateway address.";
     } else {
       $('remote-conn-msg').textContent = '';
       $('remote-conn').classList.add('hidden');
@@ -248,12 +269,14 @@ export function initRemote({ getPrintFile, currentModel, modelName, hasSlice, to
     e.preventDefault();
     conn.url = $('remote-url').value.trim().replace(/\/+$/, '');
     conn.token = $('remote-token').value.trim();
+    conn.remember = $('remote-remember').checked;
     save();
     await afterCredentialChange();
   });
   $('remote-forget').addEventListener('click', () => {
-    conn = { url: '', token: '', start: conn.start };
+    conn = { url: '', token: '', start: conn.start, remember: false };
     save();
+    $('remote-remember').checked = false;
     if (!signedIn) { me = null; printers = []; }
     $('remote-url').value = REMOTE.gatewayUrl || ''; $('remote-token').value = '';
     renderAccount();
@@ -261,13 +284,15 @@ export function initRemote({ getPrintFile, currentModel, modelName, hasSlice, to
   });
 
   // ---------------------------------------------------------------- data
+  let rejected = false;            // gateway refused this credential: stop polling until it changes
   async function refresh() {
-    if (!ready() || !open) return;
+    if (!ready() || !open || rejected) return;
     try {
       printers = (await (await call('GET', '/printers')).json()).printers;
       lastError = '';
     } catch (err) {
       lastError = err.message;
+      if (err.status === 401) { rejected = true; printers = []; }
     }
     render();
   }

@@ -5,8 +5,9 @@
 //      Inventory Tracker use). The slicer sends the user's Auth0 access token;
 //      we check its signature against the tenant's public keys (JWKS), its
 //      issuer, audience and expiry, then read the "permissions" claim.
-//   2. Static tokens from config.json, for mentors, scripts and testing. They
-//      get every permission.
+//   2. Access tokens from config.json, ideally one per person so each can be
+//      removed on its own and the log shows who did what. "access": "view"
+//      limits one to watching; otherwise it can print.
 //
 // Permissions:
 //   view:printers   see status and cameras
@@ -21,14 +22,38 @@ const LEEWAY_S = 60;
 
 const authError = (msg, status = 401) => Object.assign(new Error(msg), { status });
 
-/** Compare a candidate against the static tokens in constant time. */
-function staticTokenOk(given, tokens) {
-  const g = crypto.createHash('sha256').update(given).digest();
-  return tokens.some(t => crypto.timingSafeEqual(g, crypto.createHash('sha256').update(t).digest()));
+const hash = s => crypto.createHash('sha256').update(s).digest();
+
+/**
+ * Static tokens from config.json. Either plain strings (a shared token with full
+ * access) or one entry per person:
+ *   { "name": "Alex", "token": "<openssl rand -hex 24>", "access": "print" | "view" }
+ */
+export function normalizeTokens(list = []) {
+  if (!Array.isArray(list)) throw new Error('config: "tokens" must be a list');
+  const seen = new Set();
+  return list.map((t, i) => {
+    const e = typeof t === 'string' ? { name: 'Team token', token: t, access: 'print' } : { access: 'print', ...t };
+    if (typeof e.token !== 'string' || e.token.length < 16) throw new Error(`config: token #${i + 1} must be 16+ characters`);
+    if (!['print', 'view'].includes(e.access)) throw new Error(`config: token #${i + 1} "access" must be "print" or "view"`);
+    if (typeof e.name !== 'string' || !e.name.trim()) throw new Error(`config: token #${i + 1} needs a "name"`);
+    if (/REPLACE/.test(e.token)) throw new Error(`config: token #${i + 1} ("${e.name}") is still the example text; replace it with the output of: openssl rand -hex 24`);
+    if (seen.has(e.token)) throw new Error(`config: token #${i + 1} is the same as an earlier one; give each person their own`);
+    seen.add(e.token);
+    return { name: e.name.trim(), access: e.access, digest: hash(e.token) };
+  });
+}
+
+/** Find the token entry in constant time (every entry is compared, match or not). */
+function matchToken(given, entries) {
+  const g = hash(given);
+  let found = null;
+  for (const e of entries) if (crypto.timingSafeEqual(g, e.digest) && !found) found = e;
+  return found;
 }
 
 export function createAuth(cfg) {
-  const tokens = cfg.tokens || [];
+  const tokens = normalizeTokens(cfg.tokens || []);
   const a0 = cfg.auth0 || null;
   const issuer = a0 && (a0.issuer || `https://${a0.domain}/`);
   const jwksUrl = a0 && (a0.jwksUrl || `https://${a0.domain}/.well-known/jwks.json`);
@@ -103,10 +128,11 @@ export function createAuth(cfg) {
     if (!m) throw authError('Sign in to use the printers');
     const cred = m[1].trim();
     if (a0 && cred.split('.').length === 3) return verifyJwt(cred);
-    if (tokens.length && staticTokenOk(cred, tokens)) {
-      return { kind: 'token', id: 'team-token', email: null, name: 'Team token', permissions: [...ALL] };
+    const hit = tokens.length ? matchToken(cred, tokens) : null;
+    if (hit) {
+      return { kind: 'token', id: hit.name, email: null, name: hit.name, permissions: hit.access === 'view' ? [PERMS.VIEW] : [...ALL] };
     }
-    throw authError(a0 ? 'Sign in to use the printers' : 'Wrong or missing team token');
+    throw authError(a0 ? 'Sign in to use the printers' : 'Wrong access token. Check it, or ask a mentor for a new one.');
   }
 
   return { identify, enabled: { auth0: !!a0, tokens: tokens.length > 0 } };

@@ -4,9 +4,12 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import crypto from 'node:crypto';
 import { createServer } from '../server.js';
+import { normalizeTokens } from '../auth.js';
 
 const AUDIENCE = 'https://printers.frc5572.org';
 const STATIC = 'static-mentor-token-0123456789';
+const ALEX = 'alex-personal-token-0123456789';
+const WATCH = 'watch-only-token-0123456789ab';
 let jwks, gw, base, issuer;
 
 const { privateKey, publicKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
@@ -36,7 +39,7 @@ before(async () => {
   issuer = `http://127.0.0.1:${jwks.address().port}/`;
 
   gw = createServer({
-    allowedOrigins: [], maxUploadMB: 5, tokens: [STATIC],
+    allowedOrigins: [], maxUploadMB: 5, tokens: [STATIC, { name: 'Alex', token: ALEX }, { name: 'Lab screen', token: WATCH, access: 'view' }],
     auth0: { domain: 'unused.example', issuer, jwksUrl: `${issuer}.well-known/jwks.json`, audience: AUDIENCE },
     printers: [{ id: 'k1c', name: 'K1C', model: 'k1c', type: 'mock' }],
   });
@@ -105,4 +108,25 @@ test('static mentor token still works with full access', async () => {
 test('missing credential is 401', async () => {
   assert.equal((await fetch(base + '/printers')).status, 401);
   assert.equal((await fetch(base + '/me')).status, 401);
+});
+
+test('per-person tokens: name shows up, view-only cannot print', async () => {
+  const alex = await (await get('/me', ALEX)).json();
+  assert.deepEqual(alex, { email: null, name: 'Alex', kind: 'token', permissions: ['view:printers', 'print:printers'] });
+  assert.equal((await post('/printers/k1c/pause', ALEX)).status, 200);
+
+  const screen = await (await get('/me', WATCH)).json();
+  assert.deepEqual(screen.permissions, ['view:printers']);
+  assert.equal((await get('/printers', WATCH)).status, 200);
+  assert.equal((await post('/printers/k1c/upload?filename=a.gcode', WATCH, 'G28')).status, 403);
+
+  assert.equal((await get('/printers', ALEX + 'x')).status, 401);
+});
+
+test('token config is checked', () => {
+  assert.throws(() => normalizeTokens(['short']), /must be 16\+ characters/);
+  assert.throws(() => normalizeTokens([{ name: 'A', token: ALEX }, { name: 'B', token: ALEX }]), /same as an earlier one/);
+  assert.throws(() => normalizeTokens([{ name: 'A', token: ALEX, access: 'admin' }]), /"print" or "view"/);
+  assert.throws(() => normalizeTokens([{ token: ALEX }]), /needs a "name"/);
+  assert.throws(() => normalizeTokens([{ name: 'A', token: 'REPLACE-with-output-of: openssl rand -hex 24' }]), /still the example text/);
 });

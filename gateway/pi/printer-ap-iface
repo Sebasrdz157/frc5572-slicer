@@ -1,0 +1,15 @@
+#!/bin/sh
+# Add "uap0", a second, access-point interface on the same Wi-Fi radio as wlan0.
+# wlan0 stays the client (guest or home Wi-Fi); uap0 hosts the printer network.
+# uap0 gets its own MAC address (wlan0's, marked "locally administered") so the
+# two don't clash.
+set -e
+ip link show uap0 >/dev/null 2>&1 && exit 0
+
+mac=$(cat /sys/class/net/wlan0/address)
+first=$(( 0x${mac%%:*} | 0x02 ))
+rest=${mac#*:}
+new=$(printf '%02x:%s' "$first" "$rest")
+[ "$new" = "$mac" ] && new=$(printf '%02x:%s' $(( first ^ 0x04 )) "$rest")
+
+/usr/sbin/iw dev wlan0 interface add uap0 type __ap addr "$new"

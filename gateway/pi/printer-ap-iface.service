@@ -1,0 +1,13 @@
+[Unit]
+Description=Printer Wi-Fi: add access-point interface uap0 on the built-in radio
+Requires=sys-subsystem-net-devices-wlan0.device
+After=sys-subsystem-net-devices-wlan0.device
+Before=NetworkManager.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/printer-ap-iface
+
+[Install]
+WantedBy=multi-user.target
