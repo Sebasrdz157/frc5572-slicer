@@ -6,29 +6,36 @@
 // Tailscale Funnel (or a Cloudflare Tunnel), and this server talks to each printer its own way.
 //
 //   GET  /api/health                      no auth; for checking the tunnel
-//   GET  /api/printers                    every printer with its current status
-//   GET  /api/printers/:id/status
-//   POST /api/printers/:id/upload?filename=part.gcode&start=1   body = raw file bytes
-//   POST /api/printers/:id/pause | resume | cancel
-//   GET  /api/printers/:id/snapshot       one camera frame (JPEG)
+//   GET  /api/me                          who you are and what you may do
+//   GET  /api/printers                    every printer with its current status       (view:printers)
+//   GET  /api/printers/:id/status                                                      (view:printers)
+//   GET  /api/printers/:id/snapshot       one camera frame (JPEG)                      (view:printers)
+//   POST /api/printers/:id/upload?filename=part.gcode&start=1   body = raw file bytes (print:printers)
+//   POST /api/printers/:id/pause | resume | cancel                                    (print:printers)
 //
-// Every /api/printers request needs "Authorization: Bearer <token>" with a
-// token from config.json.
+// Every request except /api/health needs "Authorization: Bearer <credential>":
+// a team sign-in (Auth0 access token) or a static token from config.json.
+// See auth.js.
 
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
-import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { createPrinter } from './printers/index.js';
+import { createAuth, PERMS, who } from './auth.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
 export function loadConfig(file) {
   const cfg = JSON.parse(fs.readFileSync(file, 'utf8'));
-  if (!Array.isArray(cfg.tokens) || !cfg.tokens.length || cfg.tokens.some(t => typeof t !== 'string' || t.length < 16)) {
-    throw new Error('config: "tokens" must list at least one token of 16+ characters');
+  const tokens = cfg.tokens ?? [];
+  if (!Array.isArray(tokens) || tokens.some(t => typeof t !== 'string' || t.length < 16)) {
+    throw new Error('config: "tokens" must be a list of tokens of 16+ characters');
   }
+  if (cfg.auth0 && (!cfg.auth0.domain || !cfg.auth0.audience)) {
+    throw new Error('config: "auth0" needs "domain" and "audience"');
+  }
+  if (!tokens.length && !cfg.auth0) throw new Error('config: set up "auth0" sign-in, "tokens", or both');
   if (!Array.isArray(cfg.printers)) throw new Error('config: "printers" must be a list');
   const ids = new Set();
   for (const p of cfg.printers) {
@@ -49,14 +56,6 @@ const json = (res, code, body, headers = {}) => {
   res.writeHead(code, { 'Content-Type': 'application/json', ...headers });
   res.end(JSON.stringify(body));
 };
-
-function tokenOk(req, tokens) {
-  const m = /^Bearer (.+)$/.exec(req.headers.authorization || '');
-  if (!m) return false;
-  const given = crypto.createHash('sha256').update(m[1]).digest();
-  // compare hashes so lengths match and timing doesn't leak the token
-  return tokens.some(t => crypto.timingSafeEqual(given, crypto.createHash('sha256').update(t).digest()));
-}
 
 function readBody(req, limit) {
   const tooBig = () => Object.assign(new Error(`File is larger than ${limit / 1048576} MB`), { status: 413 });
@@ -84,6 +83,7 @@ export function cleanFilename(name, fallbackExt = '.gcode') {
 export function createServer(cfg) {
   const printers = new Map(cfg.printers.map(p => [p.id, createPrinter(p)]));
   const limit = cfg.maxUploadMB * 1048576;
+  const auth = createAuth(cfg);
 
   async function safeStatus(p) {
     try { return await p.status(); } catch (err) { return { state: 'offline', message: err.message }; }
@@ -109,8 +109,21 @@ export function createServer(cfg) {
     try {
       if (parts[0] !== 'api') return json(res, 404, { error: 'Not found' });
       if (parts[1] === 'health' && req.method === 'GET') return json(res, 200, { ok: true, printers: printers.size });
-      if (parts[1] !== 'printers') return json(res, 404, { error: 'Not found' });
-      if (!tokenOk(req, cfg.tokens)) return json(res, 401, { error: 'Wrong or missing team token' });
+      if (parts[1] !== 'printers' && parts[1] !== 'me') return json(res, 404, { error: 'Not found' });
+
+      const user = await auth.identify(req);
+      const can = perm => user.permissions.includes(perm);
+      if (parts[1] === 'me') {
+        return json(res, 200, { email: user.email, name: user.name, kind: user.kind, permissions: user.permissions });
+      }
+      const needs = req.method === 'GET' ? PERMS.VIEW : PERMS.PRINT;
+      if (!can(needs)) {
+        return json(res, 403, {
+          error: needs === PERMS.PRINT
+            ? "Your account can view the printers but not print. Ask a mentor for printing access."
+            : "Your account doesn't have access to the printers yet. Ask a mentor.",
+        });
+      }
 
       if (parts.length === 2 && req.method === 'GET') {
         const list = await Promise.all([...printers.values()].map(async p => ({ ...p.info(), status: await safeStatus(p) })));
@@ -142,19 +155,20 @@ export function createServer(cfg) {
           return json(res, 409, { error: `${p.info().name} is busy (${st.state}). Wait for it to finish or cancel the current print.` });
         }
         if (st.state === 'offline') return json(res, 503, { error: `${p.info().name} is offline: ${st.message || 'no response'}` });
-        console.log(`[${p.id}] upload ${filename} (${(data.length / 1048576).toFixed(1)} MB) start=${start}`);
+        console.log(`[${p.id}] upload ${filename} (${(data.length / 1048576).toFixed(1)} MB) start=${start} by ${who(user)}`);
         await p.upload(data, filename, { start });
         return json(res, 200, { ok: true, filename, started: start });
       }
 
       if (['pause', 'resume', 'cancel'].includes(action)) {
-        console.log(`[${p.id}] ${action}`);
+        console.log(`[${p.id}] ${action} by ${who(user)}`);
         await p[action]();
         return json(res, 200, { ok: true });
       }
 
       return json(res, 404, { error: 'Not found' });
     } catch (err) {
+      if (err.status === 401 || err.status === 403) return json(res, err.status, { error: err.message });
       if (err.status === 413) {
         console.warn(`${req.method} ${url.pathname}: ${err.message}`);
         return json(res, 413, { error: err.message }, { Connection: 'close' });

@@ -6,7 +6,7 @@ each printer in that printer's own way.
 
 ```
 5572 Slicer (GitHub Pages)
-   │  HTTPS + team token
+   │  HTTPS + team sign-in (login.frc5572.org)
    ▼
 Tailscale Funnel   ──►  Raspberry Pi: gateway (port 8787, localhost only)
                             ├── Prusa MK3S+      USB  → OctoPrint on the Pi
@@ -94,12 +94,12 @@ git clone https://github.com/Sebasrdz157/frc5572-slicer.git
 cd frc5572-slicer/gateway
 npm install --omit=dev
 cp config.example.json config.json
-openssl rand -hex 24          # paste the output into "tokens" in config.json
+openssl rand -hex 24          # a mentor token for "tokens" in config.json (optional, see step 7)
 nano config.json              # printer addresses, serials, access codes, API keys
 npm test                      # self-test with pretend printers
 node server.js                # try it; Ctrl+C to stop
 ```
-`config.json` holds the access codes and team token, so it's ignored by git and
+`config.json` holds the access codes and any mentor tokens, so it's ignored by git and
 should never be committed.
 
 Run it at boot with systemd. Create `/etc/systemd/system/print-gateway.service`
@@ -129,7 +129,7 @@ journalctl -u print-gateway -f      # logs
 Funnel gives the gateway a permanent public HTTPS address such as
 `https://printpi.tail1234.ts.net`, with no domain to buy. The Pi dials out to
 Tailscale, so it works behind LTE or guest Wi-Fi. Students don't install
-anything; the address is public and the team token protects it. Encryption
+anything; the address is public and team sign-in protects it. Encryption
 runs all the way to the Pi, so Tailscale can't read the traffic.
 
 1. Make a free account at [tailscale.com](https://tailscale.com).
@@ -156,19 +156,56 @@ from anywhere, even once the Pi is at school.
 *Alternative:* a Cloudflare Tunnel also works, but needs a domain on Cloudflare
 (`cloudflared` → public hostname → `http://localhost:8787`).
 
-### 7. Connect the slicer
-Open the slicer → **Printers** → **Connection**. Enter the Funnel address
-(`https://printpi.….ts.net`) and the team token. Each person does this once
-per browser. If the slicer is ever served from another site (for example
+### 7. Team sign-in (Auth0)
+Students sign in with their team Google account, the same `login.frc5572.org`
+used by the Parts Tracker and Inventory Tracker. What each person may do comes
+from their Google group, so nobody shares a password or token.
+
+Someone with admin access to the team's Auth0 tenant does this once:
+
+1. **Applications → APIs → Create API.** Name `Print gateway`, identifier
+   `https://printers.frc5572.org`, signing algorithm RS256.
+   - **Settings:** turn on **Enable RBAC** and **Add Permissions in the Access Token**.
+   - **Permissions:** add `view:printers` (see printers and cameras) and
+     `print:printers` (send, pause, resume, cancel).
+2. **User Management → Roles:** give the permissions to the synced `[GROUP] …`
+   roles. For example `view:printers` for every student role, and both
+   permissions for Mentors and the subteams that print.
+3. **Applications → Create Application → Single Page Application**, named `5572 Slicer`.
+   - Allowed Callback URLs, Allowed Logout URLs and Allowed Web Origins:
+     `https://sebasrdz157.github.io, http://localhost:8080`
+   - **Refresh Token Rotation:** on. The slicer and the login page are on
+     different sites, so the browser blocks the usual hidden-frame refresh.
+   - **Connections:** Google only, same as the other team apps.
+4. Put the application's **Client ID** and the Funnel address in
+   `site/js/remote-config.js`, then commit. The client ID isn't secret.
+5. On the Pi, add this to `config.json` and restart the gateway
+   (`sudo systemctl restart print-gateway`):
+   ```json
+   "auth0": { "domain": "login.frc5572.org", "audience": "https://printers.frc5572.org" }
+   ```
+
+`tokens` can stay as a mentor fallback (full access, for testing or if Auth0 is
+down) or be removed. The gateway needs at least one of `auth0` or `tokens`.
+
+### 8. Connect the slicer
+Open the slicer → **Printers** → **Sign in**. If the gateway address isn't set
+in `remote-config.js` yet, open **Account → Gateway address and mentor token**
+and enter it. If the slicer is ever served from another site (for example
 inside the Parts Tracker), add that site's address to `allowedOrigins` in
-`config.json` and restart the gateway (`sudo systemctl restart print-gateway`).
+`config.json` and to the Auth0 application's URLs, then restart the gateway.
 
 ## Security notes
 
-- Every request except `/api/health` needs the team token. Share it only with
-  students allowed to print, and change it in `config.json` (then restart the
-  service) if it leaks. You can list several tokens, for example one per
-  subteam, and remove one without affecting the others.
+- Every request except `/api/health` needs a sign-in or a mentor token. The
+  gateway checks each sign-in's signature against `login.frc5572.org`'s public
+  keys, plus its expiry and audience, so a sign-in for another team app doesn't
+  work here. Viewing needs `view:printers`; anything that moves a printer needs
+  `print:printers`. Removing someone from the Google group removes their access
+  once their current sign-in expires (Auth0's access-token lifetime, 24 h by default).
+- The log (`journalctl -u print-gateway`) records who sent, paused or cancelled each print.
+- Mentor tokens in `tokens` have full access. Keep them to mentors and change
+  one in `config.json` (then restart the service) if it leaks.
 - Only origins in `allowedOrigins` (the slicer's GitHub Pages address) can call
   the gateway from a browser.
 - The gateway listens on `127.0.0.1` only; it's reachable from outside only
@@ -183,14 +220,15 @@ inside the Parts Tracker), add that site's address to `allowedOrigins` in
 npm run mock         # four pretend printers on http://127.0.0.1:8787, token in config.mock.json
 node ../scripts/serve.mjs 8080   # the slicer at http://localhost:8080/frc5572-slicer/
 ```
-In the slicer, open **Printers → Connection** and enter `http://127.0.0.1:8787`
-with the token `mock-team-token-for-local-testing`.
+In the slicer, open **Printers → Account → Gateway address and mentor token**
+and enter `http://127.0.0.1:8787` with the token `mock-team-token-for-local-testing`.
 
 ## API
 
 | Method | Path | |
 |---|---|---|
-| GET | `/api/health` | No token. `{ ok, printers }` |
+| GET | `/api/health` | No sign-in. `{ ok, printers }` |
+| GET | `/api/me` | `{ email, name, kind, permissions }` |
 | GET | `/api/printers` | `{ printers: [{ id, name, model, camera, status }] }` |
 | GET | `/api/printers/:id/status` | One printer |
 | POST | `/api/printers/:id/upload?filename=x.gcode&start=1` | Body is the raw file. `start=1` begins printing; refused with 409 if the printer is busy |

@@ -2,7 +2,8 @@
   "port": 8787,
   "host": "127.0.0.1",
   "allowedOrigins": ["https://sebasrdz157.github.io", "http://localhost:8080"],
-  "tokens": ["REPLACE-with-output-of: openssl rand -hex 24"],
+  "auth0": { "domain": "login.frc5572.org", "audience": "https://printers.frc5572.org" },
+  "tokens": ["REPLACE-with-output-of: openssl rand -hex 24 (mentor fallback; optional)"],
   "maxUploadMB": 200,
   "printers": [
     {
