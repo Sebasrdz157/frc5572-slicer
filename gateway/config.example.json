@@ -2,8 +2,11 @@
   "port": 8787,
   "host": "127.0.0.1",
   "allowedOrigins": ["https://sebasrdz157.github.io", "http://localhost:8080"],
-  "auth0": { "domain": "login.frc5572.org", "audience": "https://printers.frc5572.org" },
-  "tokens": ["REPLACE-with-output-of: openssl rand -hex 24 (mentor fallback; optional)"],
+  "tokens": [
+    { "name": "Mentor name", "token": "REPLACE-with-output-of: openssl rand -hex 24" },
+    { "name": "Student name", "token": "REPLACE-with-another: openssl rand -hex 24" },
+    { "name": "Lab TV", "token": "REPLACE-with-another: openssl rand -hex 24", "access": "view" }
+  ],
   "maxUploadMB": 200,
   "printers": [
     {
