@@ -1,0 +1,7 @@
+[Unit]
+Description=Printer Wi-Fi: keep the printer network on the uplink's channel
+After=NetworkManager.service printer-ap-iface.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/printer-ap-sync

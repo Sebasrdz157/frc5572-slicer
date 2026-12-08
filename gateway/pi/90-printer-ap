@@ -1,0 +1,9 @@
+#!/bin/sh
+# NetworkManager dispatcher: when the uplink (wlan0) connects, drops or changes,
+# move the printer network to match. The work happens in printer-ap-sync.
+[ "$1" = wlan0 ] || exit 0
+case "$2" in
+  up|down|dhcp4-change|connectivity-change)
+    systemctl start --no-block printer-ap-sync.service ;;
+esac
+exit 0

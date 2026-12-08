@@ -1,0 +1,69 @@
+#!/bin/bash
+# Keep the printer Wi-Fi (uap0) running on the right channel.
+#
+# The Pi's one radio can be a Wi-Fi client (wlan0) and an access point (uap0) at
+# the same time, but only on ONE channel. So in "follow" mode the printer
+# network uses whatever channel the guest Wi-Fi is on, restarts when that
+# changes, and pauses while the uplink is down so the radio is free to rejoin.
+#
+# Runs every minute (printer-ap-sync.timer) and whenever NetworkManager sees
+# wlan0 connect or drop (90-printer-ap). Log: journalctl -t printer-ap
+set -u
+CON=printers
+MODE=follow      # follow: internet comes over wlan0.  fixed: internet comes another way (LTE, Ethernet)
+CHANNEL=6        # used in fixed mode
+STATE=/var/lib/printer-ap
+[ -r /etc/default/printer-ap ] && . /etc/default/printer-ap
+mkdir -p "$STATE"
+log() { logger -t printer-ap -- "$*"; echo "$*"; }
+
+[ -e "$STATE/disabled" ] && exit 0
+nmcli -t -f NAME connection show | grep -qx "$CON" || { log "no '$CON' connection; run install-printer-network.sh"; exit 0; }
+ip link show uap0 >/dev/null 2>&1 || /usr/local/sbin/printer-ap-iface || { log "couldn't create uap0"; exit 1; }
+
+connected() { [[ "$(nmcli -g GENERAL.STATE device show "$1" 2>/dev/null)" == 100* ]]; }
+ap_up() { [ "$(nmcli -g GENERAL.STATE connection show "$CON" 2>/dev/null)" = activated ]; }
+
+if [ "$MODE" = fixed ]; then
+  want=$CHANNEL
+else
+  if ! connected wlan0; then
+    if ap_up; then
+      log "uplink down: pausing the printer network so the radio can rejoin the uplink"
+      nmcli connection down "$CON" >/dev/null 2>&1
+    fi
+    exit 0
+  fi
+  want=$(iw dev wlan0 info | awk '$1 == "channel" { print $2; exit }')
+  [ -n "$want" ] || exit 0
+  if [ "$want" -gt 14 ]; then
+    log "uplink is on 5 GHz (channel $want) but the printers need 2.4 GHz. Fix: sudo nmcli connection modify '<uplink name>' 802-11-wireless.band bg"
+    exit 0
+  fi
+fi
+
+have=$(nmcli -g 802-11-wireless.channel connection show "$CON")
+if ap_up && [ "$have" = "$want" ]; then
+  rm -f "$STATE/failures"
+  exit 0
+fi
+
+log "starting the printer network on channel $want"
+nmcli connection modify "$CON" 802-11-wireless.band bg 802-11-wireless.channel "$want"
+nmcli --wait 30 connection up "$CON" >/dev/null 2>&1 || log "the printer network didn't start"
+
+# Safety net: if starting the access point knocked the Pi off its uplink, undo
+# it, and after 3 tries in a row stop trying so the Pi stays reachable.
+if [ "$MODE" = follow ]; then
+  sleep 20
+  if ! connected wlan0; then
+    nmcli connection down "$CON" >/dev/null 2>&1
+    n=$(( $(cat "$STATE/failures" 2>/dev/null || echo 0) + 1 ))
+    echo "$n" > "$STATE/failures"
+    log "uplink dropped after starting the printer network (try $n of 3)"
+    if [ "$n" -ge 3 ]; then
+      touch "$STATE/disabled"
+      log "printer network turned OFF to keep the Pi online. To try again: sudo rm $STATE/disabled $STATE/failures"
+    fi
+  fi
+fi
