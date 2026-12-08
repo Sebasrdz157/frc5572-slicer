@@ -2,13 +2,18 @@
 // repo) through its public tunnel address (Tailscale Funnel). Shows every printer's status and
 // camera, sends the current slice, and pauses / resumes / cancels prints.
 //
-// The gateway address and team token are saved in this browser only.
+// People sign in with their team account (Auth0 at login.frc5572.org, like the
+// Parts Tracker); what they may do comes from their Auth0 permissions
+// (view:printers, print:printers). Mentors can use a static token instead.
+// The gateway address and any token are saved in this browser only.
 
 import { escapeHtml } from './settings-ui.js';
+import { REMOTE } from './remote-config.js';
 
 const KEY = 'frc5572-gateway-v1';
 const POLL_MS = 4000;
 const CAM_MS = 3000;
+const AUTH0_JS = 'https://cdn.auth0.com/js/auth0-spa-js/2.19/auth0-spa-js.production.js';
 const STATE_LABEL = { idle: 'Ready', printing: 'Printing', paused: 'Paused', finished: 'Finished', error: 'Error', offline: 'Offline' };
 
 const $ = id => document.getElementById(id);
@@ -24,19 +29,66 @@ export function initRemote({ getPrintFile, currentModel, modelName, hasSlice, to
   const confirming = new Set();    // printer ids showing "Confirm cancel"
   let sending = null;              // { id, pct }
   let lastError = '';
+  let me = null;                   // { email, name, kind, permissions } from /api/me
 
   function load() {
-    try { return { url: '', token: '', start: true, ...JSON.parse(localStorage.getItem(KEY) || '{}') }; }
-    catch { return { url: '', token: '', start: true }; }
+    const d = { url: '', token: '', start: true };
+    try { return { ...d, ...JSON.parse(localStorage.getItem(KEY) || '{}') }; } catch { return d; }
   }
   function save() { try { localStorage.setItem(KEY, JSON.stringify(conn)); } catch { /* storage unavailable */ } }
-  const configured = () => !!(conn.url && conn.token);
-  const api = p => conn.url.replace(/\/+$/, '') + '/api' + p;
+  const gatewayUrl = () => (conn.url || REMOTE.gatewayUrl || '').replace(/\/+$/, '');
+  const api = p => gatewayUrl() + '/api' + p;
+  const canPrint = () => !!me?.permissions?.includes('print:printers');
+
+  // ---------------------------------------------------------------- team sign-in (Auth0)
+  const a0cfg = REMOTE.auth0 || {};
+  const signInAvailable = !!(a0cfg.domain && a0cfg.clientId && a0cfg.audience);
+  let a0 = null;            // Auth0 client once loaded
+  let a0loading = null;
+  let signedIn = false;
+
+  function loadAuth0() {
+    if (!signInAvailable) return Promise.resolve(null);
+    a0loading ||= new Promise((resolve, reject) => {
+      if (window.auth0?.createAuth0Client) return resolve();
+      const s = Object.assign(document.createElement('script'), { src: AUTH0_JS, async: true });
+      s.onload = resolve;
+      s.onerror = () => reject(new Error("Couldn't load the team sign-in. Check your internet connection."));
+      document.head.append(s);
+    }).then(async () => {
+      a0 = await window.auth0.createAuth0Client({
+        domain: a0cfg.domain,
+        clientId: a0cfg.clientId,
+        authorizationParams: { audience: a0cfg.audience, redirect_uri: location.origin + location.pathname },
+        cacheLocation: 'localstorage',
+        useRefreshTokens: true,        // the login domain is another site, so silent iframe refresh would be blocked
+      });
+      signedIn = await a0.isAuthenticated();
+      return a0;
+    }).catch(err => { a0loading = null; throw err; });
+    return a0loading;
+  }
+
+  async function credential() {
+    if (signInAvailable && signedIn && a0) {
+      try {
+        return await a0.getTokenSilently({ authorizationParams: { audience: a0cfg.audience } });
+      } catch {
+        signedIn = false;          // expired or revoked: show Sign in again
+        me = null;
+        renderAccount();
+      }
+    }
+    return conn.token || null;
+  }
+  const ready = () => !!gatewayUrl() && (signedIn || !!conn.token);
 
   async function call(method, p) {
+    const cred = await credential();
+    if (!cred) throw new Error('Sign in to use the printers.');
     let r;
     try {
-      r = await fetch(api(p), { method, headers: { Authorization: `Bearer ${conn.token}` } });
+      r = await fetch(api(p), { method, headers: { Authorization: `Bearer ${cred}` } });
     } catch {
       throw new Error("Can't reach the print gateway. Check the address, and that the Pi is on and online.");
     }
@@ -46,6 +98,10 @@ export function initRemote({ getPrintFile, currentModel, modelName, hasSlice, to
       throw new Error(msg);
     }
     return r;
+  }
+
+  async function loadMe() {
+    try { me = await (await call('GET', '/me')).json(); } catch { me = null; }
   }
 
   // ---------------------------------------------------------------- dialog
@@ -62,38 +118,75 @@ export function initRemote({ getPrintFile, currentModel, modelName, hasSlice, to
     <div class="settings-header">
       <h2 id="remote-title">Printers</h2>
       <span class="header-actions">
-        <button class="btn btn-default btn-sm" id="remote-conn-toggle">Connection</button>
+        <span class="remote-who" id="remote-who"></span>
+        <button class="btn btn-default btn-sm" id="remote-conn-toggle">Account</button>
         <button class="icon-btn" id="remote-close" aria-label="Close">✕</button>
       </span>
     </div>
-    <form class="remote-conn hidden" id="remote-conn" autocomplete="off">
-      <p class="settings-intro">The address of the team's print gateway (an https:// address) and the team token. Ask a mentor for these. They're saved in this browser only.</p>
-      <label class="remote-field"><span class="meta-label">Gateway address</span>
-        <input class="admin-input" id="remote-url" type="url" placeholder="https://printpi.example.ts.net" required></label>
-      <label class="remote-field"><span class="meta-label">Team token</span>
-        <input class="admin-input" id="remote-token" type="password" required></label>
-      <div class="remote-conn-actions">
-        <span class="remote-conn-msg" id="remote-conn-msg"></span>
-        <span class="spacer"></span>
-        <button type="button" class="btn btn-default" id="remote-forget">Forget</button>
-        <button type="submit" class="btn btn-primary">Save &amp; connect</button>
-      </div>
-    </form>
+    <div class="remote-conn hidden" id="remote-conn">
+      <div class="remote-account" id="remote-account"></div>
+      <details class="remote-advanced" id="remote-advanced">
+        <summary>Gateway address and mentor token</summary>
+        <form id="remote-conn-form" autocomplete="off">
+          <label class="remote-field"><span class="meta-label">Gateway address</span>
+            <input class="admin-input" id="remote-url" type="url" placeholder="https://printpi.example.ts.net"></label>
+          <label class="remote-field"><span class="meta-label">Mentor token</span>
+            <input class="admin-input" id="remote-token" type="password" placeholder="Only if you don't sign in"></label>
+          <div class="remote-conn-actions">
+            <span class="spacer"></span>
+            <button type="button" class="btn btn-default" id="remote-forget">Forget</button>
+            <button type="submit" class="btn btn-default">Save</button>
+          </div>
+        </form>
+      </details>
+      <span class="remote-conn-msg" id="remote-conn-msg"></span>
+    </div>
     <div class="remote-send-bar" id="remote-send-bar"></div>
     <div class="remote-list" id="remote-list"></div>`;
   document.body.append(overlay, modal);
 
-  function show(mode) {
+  function renderAccount() {
+    const box = $('remote-account');
+    const whoEl = $('remote-who');
+    if (signedIn && me) {
+      const role = canPrint() ? 'can print' : 'view only';
+      box.innerHTML = `<span>Signed in as <strong>${escapeHtml(me.email || me.name || 'team member')}</strong> (${role}).</span>
+        <button class="btn btn-default btn-sm" id="remote-signout">Sign out</button>`;
+      whoEl.textContent = me.email || '';
+    } else if (signedIn) {
+      box.innerHTML = `<span>Signed in. Connecting…</span><button class="btn btn-default btn-sm" id="remote-signout">Sign out</button>`;
+      whoEl.textContent = '';
+    } else if (signInAvailable) {
+      box.innerHTML = `<span>Sign in with your team account to use the printers.</span>
+        <button class="btn btn-primary" id="remote-signin" ${a0 ? '' : 'disabled'}>${a0 ? 'Sign in' : 'Loading sign-in…'}</button>`;
+      whoEl.textContent = '';
+    } else {
+      box.innerHTML = `<span>Team sign-in isn't set up yet. Mentors can enter the gateway address and a mentor token below.</span>`;
+      whoEl.textContent = conn.token ? 'Mentor token' : '';
+    }
+    if (!signInAvailable || conn.token || !REMOTE.gatewayUrl) $('remote-advanced').open = !ready();
+  }
+
+  async function show(mode) {
     open = true;
     overlay.classList.remove('hidden');
     modal.classList.remove('hidden');
-    $('remote-conn').classList.toggle('hidden', configured());
     $('remote-title').textContent = mode === 'send' ? 'Send to printer' : 'Printers';
     modal.dataset.mode = mode;
+    $('remote-conn').classList.toggle('hidden', ready());
+    renderAccount();
     render();
-    if (configured()) refresh();
     pollTimer = setInterval(refresh, POLL_MS);
     camTimer = setInterval(refreshCams, CAM_MS);
+    try {
+      await loadAuth0();
+    } catch (err) {
+      $('remote-conn-msg').textContent = err.message;
+    }
+    if (signedIn || conn.token) await loadMe();
+    $('remote-conn').classList.toggle('hidden', ready() && !!me);
+    renderAccount();
+    refresh();
   }
   function hide() {
     open = false;
@@ -107,36 +200,69 @@ export function initRemote({ getPrintFile, currentModel, modelName, hasSlice, to
   document.addEventListener('keydown', e => { if (open && e.key === 'Escape') hide(); });
 
   $('remote-conn-toggle').addEventListener('click', () => {
-    $('remote-url').value = conn.url;
+    $('remote-url').value = conn.url || REMOTE.gatewayUrl || '';
     $('remote-token').value = conn.token;
     $('remote-conn').classList.toggle('hidden');
+    renderAccount();
   });
-  $('remote-conn').addEventListener('submit', async e => {
+
+  async function afterCredentialChange() {
+    $('remote-conn-msg').textContent = 'Connecting…';
+    await loadMe();
+    if (!me) {
+      $('remote-conn-msg').textContent = gatewayUrl()
+        ? "Couldn't connect. Check the gateway address, or sign in again."
+        : 'Enter the gateway address (ask a mentor).';
+    } else {
+      $('remote-conn-msg').textContent = '';
+      $('remote-conn').classList.add('hidden');
+    }
+    renderAccount();
+    await refresh();
+  }
+
+  $('remote-account').addEventListener('click', async e => {
+    if (e.target.id === 'remote-signin' && a0) {
+      try {
+        await a0.loginWithPopup({ authorizationParams: { audience: a0cfg.audience } });
+        signedIn = await a0.isAuthenticated();
+      } catch (err) {
+        $('remote-conn-msg').textContent = err?.error === 'popup_closed' || /closed/i.test(err?.message || '')
+          ? 'Sign-in window was closed.'
+          : `Sign-in failed: ${err?.message || err}. If a pop-up was blocked, allow pop-ups for this site.`;
+        return;
+      }
+      await afterCredentialChange();
+    } else if (e.target.id === 'remote-signout' && a0) {
+      signedIn = false;
+      me = null;
+      printers = [];
+      // clear the local session only; stay on the slicer instead of redirecting
+      await a0.logout({ openUrl: false });
+      renderAccount();
+      render();
+    }
+  });
+
+  $('remote-conn-form').addEventListener('submit', async e => {
     e.preventDefault();
     conn.url = $('remote-url').value.trim().replace(/\/+$/, '');
     conn.token = $('remote-token').value.trim();
-    $('remote-conn-msg').textContent = 'Connecting…';
-    try {
-      await call('GET', '/printers');
-      save();
-      $('remote-conn-msg').textContent = '';
-      $('remote-conn').classList.add('hidden');
-      await refresh();
-    } catch (err) {
-      $('remote-conn-msg').textContent = err.message;
-    }
+    save();
+    await afterCredentialChange();
   });
   $('remote-forget').addEventListener('click', () => {
     conn = { url: '', token: '', start: conn.start };
     save();
-    printers = [];
-    $('remote-url').value = ''; $('remote-token').value = '';
+    if (!signedIn) { me = null; printers = []; }
+    $('remote-url').value = REMOTE.gatewayUrl || ''; $('remote-token').value = '';
+    renderAccount();
     render();
   });
 
   // ---------------------------------------------------------------- data
   async function refresh() {
-    if (!configured() || !open) return;
+    if (!ready() || !open) return;
     try {
       printers = (await (await call('GET', '/printers')).json()).printers;
       lastError = '';
@@ -193,10 +319,12 @@ export function initRemote({ getPrintFile, currentModel, modelName, hasSlice, to
     render();
     const start = conn.start;
     try {
+      const cred = await credential();
+      if (!cred) throw new Error('Sign in again to send prints.');
       await new Promise((resolve, reject) => {
         const xhr = new XMLHttpRequest();
         xhr.open('POST', api(`/printers/${id}/upload?filename=${encodeURIComponent(file.name)}&start=${start ? 1 : 0}`));
-        xhr.setRequestHeader('Authorization', `Bearer ${conn.token}`);
+        xhr.setRequestHeader('Authorization', `Bearer ${cred}`);
         xhr.upload.onprogress = e => {
           if (e.lengthComputable) { sending.pct = e.loaded / e.total; renderSendBar(); }
         };
@@ -225,7 +353,11 @@ export function initRemote({ getPrintFile, currentModel, modelName, hasSlice, to
   // ---------------------------------------------------------------- render
   function renderSendBar() {
     const bar = $('remote-send-bar');
-    if (!configured() || modal.dataset.mode !== 'send' && !sending) { bar.innerHTML = ''; return; }
+    if (!ready() || !me || modal.dataset.mode !== 'send' && !sending) { bar.innerHTML = ''; return; }
+    if (!canPrint()) {
+      bar.innerHTML = `<span>Your account can view the printers but not send prints. Ask a mentor for printing access.</span>`;
+      return;
+    }
     if (sending) {
       bar.innerHTML = `<div class="remote-sending"><span>Sending to ${escapeHtml(nameOf(sending.id))}… ${Math.round(sending.pct * 100)}%</span>
         <div class="progress-bar"><div class="progress-fill" style="width:${sending.pct * 100}%"></div></div></div>`;
@@ -241,7 +373,7 @@ export function initRemote({ getPrintFile, currentModel, modelName, hasSlice, to
     if (!open) return;
     renderSendBar();
     const list = $('remote-list');
-    if (!configured()) { list.innerHTML = ''; return; }
+    if (!ready()) { list.innerHTML = ''; return; }
     if (!printers.length) {
       list.innerHTML = `<p class="remote-empty">${lastError ? escapeHtml(lastError) : 'Loading printers…'}</p>`;
       return;
@@ -257,8 +389,10 @@ export function initRemote({ getPrintFile, currentModel, modelName, hasSlice, to
     const pct = Math.round((s.progress || 0) * 100);
     const temps = [s.nozzle != null && `Nozzle ${Math.round(s.nozzle)} °C`, s.bed != null && `Bed ${Math.round(s.bed)} °C`].filter(Boolean).join(' · ');
     const mismatch = p.model && model && p.model !== model;
-    const canSend = hasSlice() && !sending && !busy.has(p.id) && !active && s.state !== 'offline' && s.state !== 'error' && !mismatch;
-    const sendTitle = !hasSlice() ? 'Slice the plate first'
+    const mayPrint = canPrint();
+    const canSend = mayPrint && hasSlice() && !sending && !busy.has(p.id) && !active && s.state !== 'offline' && s.state !== 'error' && !mismatch;
+    const sendTitle = !mayPrint ? 'Your account can view but not print'
+      : !hasSlice() ? 'Slice the plate first'
       : mismatch ? `This slice is for a different printer. Pick the ${p.name} preset and slice again.`
       : active ? 'Busy with another print' : s.state === 'offline' ? 'Printer is offline' : '';
     const b = busy.has(p.id);
@@ -282,9 +416,9 @@ export function initRemote({ getPrintFile, currentModel, modelName, hasSlice, to
         <div class="remote-actions">
           ${p.camera ? `<button class="btn btn-default btn-sm" data-act="cam">${camOn.has(p.id) ? 'Hide camera' : 'Camera'}</button>` : ''}
           <span class="spacer"></span>
-          ${s.state === 'printing' ? `<button class="btn btn-default btn-sm" data-act="pause" ${b ? 'disabled' : ''}>Pause</button>` : ''}
-          ${s.state === 'paused' ? `<button class="btn btn-default btn-sm" data-act="resume" ${b ? 'disabled' : ''}>Resume</button>` : ''}
-          ${active ? (confirming.has(p.id)
+          ${mayPrint && s.state === 'printing' ? `<button class="btn btn-default btn-sm" data-act="pause" ${b ? 'disabled' : ''}>Pause</button>` : ''}
+          ${mayPrint && s.state === 'paused' ? `<button class="btn btn-default btn-sm" data-act="resume" ${b ? 'disabled' : ''}>Resume</button>` : ''}
+          ${mayPrint && active ? (confirming.has(p.id)
             ? `<button class="btn btn-danger btn-sm" data-act="cancel-yes" ${b ? 'disabled' : ''}>Confirm cancel</button>
                <button class="btn btn-default btn-sm" data-act="cancel-no">Keep printing</button>`
             : `<button class="btn btn-danger btn-sm" data-act="cancel" ${b ? 'disabled' : ''}>Cancel</button>`) : ''}
