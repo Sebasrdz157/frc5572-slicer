@@ -155,6 +155,9 @@ cmd_install() {
   [ -s "$ACL" ] || echo '{ "acls": [ { "action": "accept", "src": ["*"], "dst": ["*:*"] } ] }' > "$ACL"
   chown root:headscale "$ACL" 2>/dev/null || true; chmod 640 "$ACL"
   headscale configtest >/dev/null || die "headscale configtest failed: run 'sudo headscale configtest' to see why"
+  # configtest runs as root and creates the database and DERP key as root;
+  # the service runs as the headscale user and must own them.
+  chown -R headscale:headscale /var/lib/headscale
   systemctl enable headscale >/dev/null 2>&1
   systemctl restart headscale
   echo "   Done."
