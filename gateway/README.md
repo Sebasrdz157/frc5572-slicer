@@ -159,6 +159,10 @@ journalctl -u print-gateway -f      # logs
 ```
 
 ### 6. Tailscale Funnel (the "reverse proxy")
+> **At school, use the relay instead.** The district filter blocks Tailscale's servers, so Funnel only works on
+> networks that allow it (home, a phone hotspot, LTE). For the school guest Wi-Fi, set up the team's own relay
+> on a free Oracle Cloud server: [relay/README.md](relay/README.md). It gives the address `https://print.frc5572.org`.
+
 Funnel gives the gateway a permanent public HTTPS address such as
 `https://printpi.tail1234.ts.net`, with no domain to buy. The Pi dials out to
 Tailscale, so it works behind LTE or guest Wi-Fi. Students don't install
