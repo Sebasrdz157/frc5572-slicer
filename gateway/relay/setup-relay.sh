@@ -23,7 +23,7 @@ die() { echo "ERROR: $*" >&2; exit 1; }
 say() { echo; echo "== $*"; }
 [ "$(id -u)" = 0 ] || die "run with sudo"
 
-user_id() { headscale users list -o json | jq -r --arg n "$1" '.[] | select(.name == $n) | .id'; }
+user_id() { headscale users list -o json | jq -r --arg n "$1" '.[]? | select(.name == $n) | .id'; }
 ensure_user() { [ -n "$(user_id "$1")" ] || headscale users create "$1" >/dev/null; }
 new_key() {   # one-time key, valid for $2 (e.g. 1h)
   headscale preauthkeys create --user "$(user_id "$1")" --expiration "$2" -o json | jq -r '.key'
@@ -155,6 +155,9 @@ cmd_install() {
   [ -s "$ACL" ] || echo '{ "acls": [ { "action": "accept", "src": ["*"], "dst": ["*:*"] } ] }' > "$ACL"
   chown root:headscale "$ACL" 2>/dev/null || true; chmod 640 "$ACL"
   headscale configtest >/dev/null || die "headscale configtest failed: run 'sudo headscale configtest' to see why"
+  # configtest runs as root and creates the database and DERP key as root;
+  # the service runs as the headscale user and must own them.
+  chown -R headscale:headscale /var/lib/headscale
   systemctl enable headscale >/dev/null 2>&1
   systemctl restart headscale
   echo "   Done."
@@ -215,7 +218,7 @@ EOF
 cmd_link_pi() {
   [ -r "$CONF" ] && . "$CONF" || die "run install first"
   say "Finding the Pi"
-  PI_IP=$(headscale nodes list -o json | jq -r '.[] | select(.user.name == "printpi") | .ip_addresses[]' | grep -m1 '^100\.' || true)
+  PI_IP=$(headscale nodes list -o json | jq -r '.[]? | select(.user.name == "printpi") | .ip_addresses[]' | grep -m1 '^100\.' || true)
   [ -n "$PI_IP" ] || die "the Pi hasn't joined yet. On the Pi: sudo gateway/pi/join-relay.sh https://$HS_HOST"
   echo "   printpi is $PI_IP"
   systemctl reload headscale
