@@ -1,0 +1,118 @@
+#!/bin/bash
+# Backup plan if the Pi's fan dies or can't keep up. Run every minute by
+# heat-guard.timer (installed by install-heat-guard.sh).
+#
+#   WARN_C and up       -> warning in the log (journalctl -t heat-guard)
+#   CRIT_C and up for   -> cancel the print on any USB/OctoPrint printer, turn its
+#   CRIT_MINUTES in a row  heaters off, then shut the Pi down
+#
+# Why cancel first: a printer on USB gets its moves from the Pi. If the Pi just
+# switched off mid-print, the printer would sit there with its hot end and bed
+# still hot. Wi-Fi printers (K1C, AD5M, A1) print on their own and aren't touched.
+#
+# The Pi 4 also slows itself down from about 80 C on its own; this is the next
+# step after that.
+#
+#   heat-guard --status   show the temperature, throttling and settings
+set -u
+
+WARN_C=75
+CRIT_C=85
+CRIT_MINUTES=3
+GW_CONFIG=/home/pi/frc5572-slicer/gateway/config.json
+[ -r /etc/default/heat-guard ] && . /etc/default/heat-guard
+
+TEMP_FILE=${HEAT_GUARD_TEMP_FILE:-/sys/class/thermal/thermal_zone0/temp}   # override for testing
+STATE_DIR=${HEAT_GUARD_STATE_DIR:-/run/heat-guard}
+DRY_RUN=${HEAT_GUARD_DRY_RUN:-0}   # 1 = say what would happen, don't cancel or shut down
+
+log() { local level=$1; shift; logger -t heat-guard -p "user.$level" -- "$*" 2>/dev/null || true; echo "$*"; }
+
+temp_c() { local m; m=$(cat "$TEMP_FILE" 2>/dev/null) || return 1; echo $(( m / 1000 )); }
+
+throttled() {
+  command -v vcgencmd >/dev/null || { echo "unknown"; return; }
+  local v; v=$(vcgencmd get_throttled 2>/dev/null | cut -d= -f2)
+  case "$v" in
+    0x0) echo "no" ;;
+    *)   echo "yes ($v: bit 2 = slowed down now, bit 18 = has slowed down since boot)" ;;
+  esac
+}
+
+stop_usb_prints() {
+  # Cancel the job and switch heaters off on every OctoPrint printer in the
+  # gateway config. Uses Node (already on the Pi for the gateway).
+  [ -r "$GW_CONFIG" ] || { log err "can't read $GW_CONFIG, so can't stop USB prints"; return; }
+  HEAT_GUARD_DRY_RUN=$DRY_RUN node - "$GW_CONFIG" <<'JS' 2>&1 | while read -r line; do log crit "$line"; done
+const fs = require('fs');
+const dry = process.env.HEAT_GUARD_DRY_RUN === '1';
+const cfg = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+const printers = (cfg.printers || []).filter(p => p.type === 'octoprint' && p.url && p.apiKey);
+(async () => {
+  if (!printers.length) console.log('no USB/OctoPrint printers configured');
+  for (const p of printers) {
+    const call = async (path, body) => {
+      const res = await fetch(p.url.replace(/\/$/, '') + path, {
+        method: body ? 'POST' : 'GET',
+        headers: { 'X-Api-Key': p.apiKey, 'Content-Type': 'application/json' },
+        body: body ? JSON.stringify(body) : undefined,
+        signal: AbortSignal.timeout(5000),
+      });
+      if (!res.ok && res.status !== 409) throw new Error(path + ' -> HTTP ' + res.status);
+      return body ? {} : res.json().catch(() => ({}));
+    };
+    try {
+      const job = await call('/api/job');
+      const state = job.state || 'unknown';
+      if (/printing|paused|pausing/i.test(state)) {
+        console.log(`${p.name}: ${state}, cancelling the print` + (dry ? ' (dry run)' : ''));
+        if (!dry) await call('/api/job', { command: 'cancel' });
+      } else {
+        console.log(`${p.name}: ${state}, nothing to cancel`);
+      }
+      console.log(`${p.name}: heaters off` + (dry ? ' (dry run)' : ''));
+      if (!dry) {
+        await call('/api/printer/tool', { command: 'target', targets: { tool0: 0 } });
+        await call('/api/printer/bed', { command: 'target', target: 0 });
+      }
+    } catch (e) {
+      console.log(`${p.name}: couldn't reach OctoPrint (${e.message})`);
+    }
+  }
+})();
+JS
+}
+
+if [ "${1:-}" = "--status" ]; then
+  echo "CPU temperature: $(temp_c || echo '?') C"
+  echo "Slowed down by heat: $(throttled)"
+  echo "Warn at ${WARN_C} C; stop USB prints and shut down after ${CRIT_MINUTES} min at ${CRIT_C} C"
+  echo "Timer: $(systemctl is-active heat-guard.timer 2>/dev/null || echo unknown)"
+  exit 0
+fi
+
+mkdir -p "$STATE_DIR"
+[ -e "$STATE_DIR/shutting-down" ] && exit 0
+
+t=$(temp_c) || { log err "can't read the CPU temperature from $TEMP_FILE"; exit 1; }
+
+if [ "$t" -ge "$CRIT_C" ]; then
+  n=$(( $(cat "$STATE_DIR/hot-minutes" 2>/dev/null || echo 0) + 1 ))
+  echo "$n" > "$STATE_DIR/hot-minutes"
+  log crit "CPU at ${t} C (limit ${CRIT_C} C), minute $n of ${CRIT_MINUTES}. Is the fan spinning?"
+  if [ "$n" -ge "$CRIT_MINUTES" ]; then
+    log crit "Too hot for ${CRIT_MINUTES} minutes: stopping USB prints and shutting down"
+    stop_usb_prints
+    if [ "$DRY_RUN" = 1 ]; then
+      log crit "(dry run) would shut down now"
+    else
+      touch "$STATE_DIR/shutting-down"
+      shutdown -h +1 "heat-guard: CPU at ${t} C, shutting down to protect the Pi. Check the fan."
+    fi
+  fi
+else
+  rm -f "$STATE_DIR/hot-minutes"
+  if [ "$t" -ge "$WARN_C" ]; then
+    log warning "CPU at ${t} C (warning level ${WARN_C} C). Slowed down: $(throttled)"
+  fi
+fi

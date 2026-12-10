@@ -57,6 +57,16 @@ while the uplink is down.
    curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
    sudo apt install -y nodejs git
    ```
+3. **Fan and heat guard.** Wire a 5 V fan to pins 4 (5 V) and 6 (GND). As a backup
+   in case it fails, install the heat guard (once the repo is cloned in step 5):
+   ```bash
+   cd ~/frc5572-slicer/gateway/pi && sudo ./install-heat-guard.sh
+   ```
+   It checks every minute. At 75 °C it logs a warning. After 3 minutes at 85 °C it
+   cancels any USB (OctoPrint) print, turns that printer's heaters off and shuts the
+   Pi down, so the printer isn't left hot with no one controlling it. Check with
+   `heat-guard --status`; see warnings with `journalctl -t heat-guard`; change the
+   limits in `/etc/default/heat-guard`.
 
 ### 2. Printer Wi-Fi network (for the K1C, AD5M Pro and A1)
 The printers get their own private Wi-Fi, hosted by the Pi. They can't reach the

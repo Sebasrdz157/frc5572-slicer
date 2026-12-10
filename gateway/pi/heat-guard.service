@@ -1,0 +1,6 @@
+[Unit]
+Description=Heat guard: check the Pi's temperature, stop USB prints and shut down if it overheats
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/heat-guard
